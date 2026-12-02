@@ -113,6 +113,7 @@ namespace NetFm {
     readonly TextBlock trackTitle = new TextBlock(), artist = new TextBlock(), metadataLabel = new TextBlock();
     readonly Image artwork = new Image();
     readonly Forms.NotifyIcon tray = new Forms.NotifyIcon();
+    TrayWheel trayWheel;
     readonly Forms.ToolStripMenuItem trayPlay = new Forms.ToolStripMenuItem();
     readonly Forms.ContextMenuStrip trayMenu = new Forms.ContextMenuStrip();
     readonly Forms.ToolStripMenuItem trayMiniPlayer = new Forms.ToolStripMenuItem("Мини-плеер") { CheckOnClick=true };
@@ -207,6 +208,7 @@ namespace NetFm {
       var iconPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"netfm.ico");
       if (File.Exists(iconPath)) { Icon = BitmapFrame.Create(new Uri(iconPath)); tray.Icon = new System.Drawing.Icon(iconPath); } else tray.Icon = System.Drawing.SystemIcons.Application;
       tray.Text = String.Empty; tray.ContextMenuStrip = trayMenu; tray.Visible = true;
+      trayWheel = new TrayWheel(tray, delta => AdjustVolume(delta / 120.0));
       trayHoverDelay.Interval=TimeSpan.FromMilliseconds(800);
       trayHoverDelay.Tick += delegate { trayHoverDelay.Stop(); var cursor=Forms.Cursor.Position; if (trayMiniPlayer.Checked && !trayMenuOpen && !trayMenu.Visible && Math.Abs(cursor.X-trayHoverPoint.X)<16 && Math.Abs(cursor.Y-trayHoverPoint.Y)<16) ShowTrayPanel(); };
       tray.MouseMove += delegate { if (!trayMiniPlayer.Checked || trayMenuOpen || trayMenu.Visible) return; trayHoverPoint=Forms.Cursor.Position; trayHoverSeen=DateTime.UtcNow; if ((trayPanel==null || !trayPanel.IsVisible) && !trayHoverDelay.IsEnabled) trayHoverDelay.Start(); };
@@ -217,7 +219,7 @@ namespace NetFm {
       tray.MouseDoubleClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button==Forms.MouseButtons.Left) { trayDoubleClickAt=DateTime.UtcNow; HideTrayPanel(); ShowPlayer(); } };
       trayHoverTimer.Interval=TimeSpan.FromMilliseconds(40); trayHoverTimer.Tick += delegate { CheckTrayHover(); }; UpdateButtons();
       StateChanged += delegate { if (WindowState == WindowState.Minimized) HideToTray(); };
-      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; metadataRequest++; metadataTimer.Stop(); retry.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
+      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; metadataRequest++; metadataTimer.Stop(); retry.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
       Content = web; Width = 1020; Height = 500; MinWidth = 0; MinHeight = 0;
       WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
       WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(0), CornerRadius=new CornerRadius(0), GlassFrameThickness=new Thickness(0) });
@@ -270,9 +272,10 @@ namespace NetFm {
       trayVolumeTrack=new Grid { VerticalAlignment=VerticalAlignment.Center, Height=22 }; controls.Children.Add(trayVolumeTrack);
       var rail=new Border { Background=TrayBrush("#BEAD8E"), CornerRadius=new CornerRadius(4), Height=6, Margin=new Thickness(8,0,8,0), VerticalAlignment=VerticalAlignment.Center }; trayVolumeTrack.Children.Add(rail);
       trayVolumeFill=new Border { Background=TrayBrush("#16884B"), CornerRadius=new CornerRadius(4), Height=6, Margin=new Thickness(8,0,0,0), HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Center, IsHitTestVisible=false }; trayVolumeTrack.Children.Add(trayVolumeFill);
-      trayPanelVolume=new Slider { Minimum=0, Maximum=1, VerticalAlignment=VerticalAlignment.Center, Height=22, ToolTip="Громкость" };
+      trayPanelVolume=new Slider { Minimum=0, Maximum=1, IsMoveToPointEnabled=true, VerticalAlignment=VerticalAlignment.Center, Height=22, ToolTip="Громкость" };
       trayPanelVolume.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type Slider}'><Track Name='PART_Track' VerticalAlignment='Center'><Track.DecreaseRepeatButton><RepeatButton Command='{x:Static Slider.DecreaseLarge}' Opacity='0'/></Track.DecreaseRepeatButton><Track.Thumb><Thumb Width='16' Height='16'><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'><Ellipse Fill='#16884B' Stroke='#F8E9C9' StrokeThickness='2'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Command='{x:Static Slider.IncreaseLarge}' Opacity='0'/></Track.IncreaseRepeatButton></Track></ControlTemplate>");
       System.Windows.Automation.AutomationProperties.SetName(trayPanelVolume,"Громкость"); trayVolumeTrack.Children.Add(trayPanelVolume);
+      trayVolumeTrack.PreviewMouseWheel += delegate(object sender, System.Windows.Input.MouseWheelEventArgs e) { AdjustVolume(e.Delta / 120.0); e.Handled=true; };
       trayVolumeTrack.SizeChanged += delegate { UpdateTrayVolumeFill(); };
       trayPanelVolume.ValueChanged += delegate { UpdateTrayVolumeFill(); if (!updatingTrayPanel) { trayHoverSeen=DateTime.UtcNow; volume.SetLevel(trayPanelVolume.Value); TraceAttempt(attemptId,"tray-volume-change"); PushState(); } };
     }
@@ -333,6 +336,7 @@ namespace NetFm {
       trayMute.Text = volume.Muted ? "Включить звук" : "Выключить звук";
     }
     void SetCompact(bool value) { isCompact = value; double targetWidth = value ? 430 : 1020, targetHeight = value ? 800 : 500; var area = SystemParameters.WorkArea; double scale = Math.Min(1.0, Math.Min(area.Width / 1020.0, area.Height / 800.0)); if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-small") >= 0) scale=Math.Min(scale,.65); Width = targetWidth * scale; Height = targetHeight * scale; web.ZoomFactor = scale; compact.Content = value ? "Горизонтально" : "Вертикально"; PushState(); }
+    void AdjustVolume(double steps) { if (Double.IsNaN(steps) || Double.IsInfinity(steps) || steps==0) return; volume.SetLevel(volume.Level + steps * .05); trayHoverSeen=DateTime.UtcNow; PushState(); }
     void Toggle() { if (wanted) { wanted = false; audioPlaying = false; attemptId++; experimentalMarkers.Clear(); retry.Stop(); volume.Detach(); player.Close(); if (bridge != null) { bridge.Dispose(); bridge = null; } SetStatus("Пауза"); } else if (stations.SelectedItem != null) { wanted = true; attempts = 0; StartStream(); } UpdateButtons(); }
     void TraceAttempt(int id,string phase) { if(Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-clock") < 0 || id!=attemptId || attemptWatch==null)return; try { File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"icy-playback-test.log"),DateTimeOffset.Now.ToString("o")+" attempt="+id+" "+phase+" ms="+attemptWatch.ElapsedMilliseconds+" position="+player.Position.TotalSeconds.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+" desired="+volume.Level.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+" muted="+volume.Muted+" effective="+volume.Effective.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+" player="+player.Volume.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }
     void BindPlayer(MediaPlayer target) {
@@ -485,6 +489,7 @@ namespace NetFm {
         else if (action == "station" && m.ContainsKey("id")) { string id = m["id"] as string; foreach (Station station in stations.Items) if (station.Id == id) { stations.SelectedItem = station; break; } PushState(); }
         else if (action == "stream" && m.ContainsKey("index")) { var selected = stations.SelectedItem as Station; int index = Convert.ToInt32(m["index"]); if (selected != null && index >= 0 && index < selected.Streams.Count) { streamUrl = selected.Streams[index].Url; if (wanted) StartStream(); PushState(); } }
         else if (action == "volume" && m.ContainsKey("value")) { double v = Convert.ToDouble(m["value"],System.Globalization.CultureInfo.InvariantCulture); if (!Double.IsNaN(v) && !Double.IsInfinity(v)) { volume.SetLevel(v); TraceAttempt(attemptId,"volume-change"); PushState(); } }
+        else if (action == "volume-step" && m.ContainsKey("value")) { double step = Convert.ToDouble(m["value"],System.Globalization.CultureInfo.InvariantCulture); if (step >= -1 && step <= 1) AdjustVolume(step); }
         else if (action == "mute") { volume.ToggleMute(); TraceAttempt(attemptId,"mute-change"); PushState(); }
         else if (action == "check-update") CheckUpdates(true);
         else if (action == "open-update" && updateResult.State=="available" && UpdateChecker.IsReleaseUrl(updateResult.Url)) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName=updateResult.Url, UseShellExecute=true }); }

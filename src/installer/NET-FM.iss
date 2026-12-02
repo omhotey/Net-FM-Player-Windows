@@ -36,6 +36,13 @@ Source: "..\..\docs\WebView2-NOTICE.txt"; DestDir: "{app}\docs"; Flags: ignoreve
 Source: "..\LegacyClose.exe"; Flags: dontcopy
 Source: "prerequisites\MicrosoftEdgeWebview2Setup.exe"; Flags: dontcopy
 Source: "..\web-vinyl\*"; DestDir: "{app}\web-vinyl"; Flags: ignoreversion recursesubdirs createallsubdirs
+[UninstallDelete]
+Type: files; Name: "{app}\playback-clock.log"
+Type: files; Name: "{app}\window-geometry.log"
+Type: files; Name: "{app}\icy-playback-test.log"
+Type: files; Name: "{app}\layout-verification.jsonl"
+Type: files; Name: "{app}\copy-verification.log"
+Type: files; Name: "{app}\close-debug.log"
 [Icons]
 Name: "{group}\NET FM"; Filename: "{app}\NET-FM.exe"
 [Run]
@@ -65,6 +72,28 @@ begin
       ExtractTemporaryFile('LegacyClose.exe');
       if Exec(ExpandConstant('{tmp}\LegacyClose.exe'), AddQuotes(ExpandConstant('{app}\NET-FM.exe')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
         Sent := ExitCode = 0;
+    end;
+    if Sent then begin
+      for I := 1 to 100 do begin
+        if not CheckForMutexes('Local\NetFmWindowsPrototype') then Exit;
+        Sleep(100);
+      end;
+    end;
+    if not CheckForMutexes('Local\NetFmWindowsPrototype') then Exit;
+    if MsgBox('Не удалось закрыть NET FM. Закройте плеер и нажмите «Повторить».', mbError, MB_RETRYCANCEL) <> IDRETRY then begin
+      Result := False; Exit;
+    end;
+  end;
+end;
+function InitializeUninstall: Boolean;
+var H: THandle; I: Integer; Sent: Boolean;
+begin
+  Result := True;
+  while CheckForMutexes('Local\NetFmWindowsPrototype') do begin
+    Sent := False;
+    H := OpenEventW(2, False, 'Local\NetFmWindowsExitForUpdate');
+    if H <> 0 then begin
+      try Sent := SetEvent(H); finally CloseHandle(H); end;
     end;
     if Sent then begin
       for I := 1 to 100 do begin

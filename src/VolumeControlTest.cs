@@ -15,6 +15,9 @@ namespace NetFm {
       volume.ToggleMute(); Eq(fourth.Volume,.37,"unmute restores level");
       volume.Detach(); fourth.Close(); var fifth=new MediaPlayer(); volume.Attach(v=>fifth.Volume=v); Eq(fifth.Volume,.37,"resume");
       volume.SetLevel(Double.NaN); Eq(fifth.Volume,.37,"invalid level ignored");
+      volume.SetLevel(2); Eq(volume.Level,1,"upper bound");
+      volume.SetLevel(-1); Eq(volume.Level,0,"lower bound");
+      volume.SetLevel(.4); volume.ToggleMute(); volume.SetLevel(.45); Eq(volume.Effective,.45,"volume change unmutes");
       fifth.Close(); Console.WriteLine("PASS: level, switch, mute, resume with real WPF MediaPlayer properties; no audio-output measurement");return 0;
     }
   }
