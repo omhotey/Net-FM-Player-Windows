@@ -8,7 +8,7 @@ using System.Web.Script.Serialization;
 namespace NetFm {
   sealed class UpdateResult { public string State, Version, Url; }
   static class UpdateChecker {
-    public const string BuildVersion="1.0.1";
+    public const string BuildVersion="1.0.0";
     const string Endpoint="https://api.github.com/repos/omhotey/Net-FM-Player-Windows/releases/latest";
     public static UpdateResult Check() {
       try {

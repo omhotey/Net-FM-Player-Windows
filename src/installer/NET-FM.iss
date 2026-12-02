@@ -1,5 +1,5 @@
-; NET FM 1.0.1. Проверки выпуска выполняются отдельно.
-#define AppVersion "1.0.1"
+; NET FM 1.0.0. Проверки выпуска выполняются отдельно.
+#define AppVersion "1.0.0"
 [Setup]
 AppId={{FD38A08E-1E08-46E8-B176-DF511E568655}
 AppName=NET FM
