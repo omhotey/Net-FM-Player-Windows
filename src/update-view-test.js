@@ -1,0 +1,13 @@
+const fs=require('fs'),assert=require('assert');
+const source=fs.readFileSync('web-vinyl/host.js','utf8');
+const start=source.indexOf('function renderUpdate(data){'),end=source.indexOf("window.chrome.webview.addEventListener('message'",start);
+assert(start>=0&&end>start);
+const elements=Object.fromEntries(['update-badge','check-update','update-status','update-inline','check-update-label'].map(id=>[id,{hidden:true,disabled:false,textContent:'',dataset:{},classList:{values:{},toggle(k,v){this.values[k]=v}}}]));
+const render=Function('$',source.slice(start,end)+';return renderUpdate;')(id=>elements[id]);
+render({state:'checking'});assert(elements['check-update'].disabled);assert(elements['check-update'].classList.values['is-checking']);assert(elements['update-status'].hidden);
+render({state:'available',urlAvailable:true});assert(!elements['check-update'].disabled);assert.strictEqual(elements['check-update'].dataset.available,'true');assert.strictEqual(elements['check-update-label'].textContent,'Скачать обновление');assert(!elements['update-inline'].hidden);
+render({state:'available',urlAvailable:false});assert.strictEqual(elements['check-update'].dataset.available,'false');assert.notStrictEqual(elements['check-update-label'].textContent,'Скачать обновление');
+render({state:'current'});assert.match(elements['check-update-label'].textContent,/актуальная/);
+render({state:'unavailable'});assert.match(elements['check-update-label'].textContent,/недоступны/);assert(elements['update-status'].hidden);
+render({state:'error'});assert.match(elements['check-update-label'].textContent,/Ошибка/);
+console.log('PASS: checking, available, missing URL, current, unavailable and error states');
