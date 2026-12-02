@@ -143,6 +143,7 @@ namespace NetFm {
     bool trayMenuOpen;
     readonly DispatcherTimer retry = new DispatcherTimer();
     readonly DispatcherTimer metadataTimer = new DispatcherTimer();
+    UpdateSchedule updateSchedule;
     readonly WebView2 web = new WebView2();
     readonly JavaScriptSerializer messageSerializer = new JavaScriptSerializer();
     UpdateResult updateResult = new UpdateResult { State="idle" };
@@ -219,14 +220,14 @@ namespace NetFm {
       tray.MouseDoubleClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button==Forms.MouseButtons.Left) { trayDoubleClickAt=DateTime.UtcNow; HideTrayPanel(); ShowPlayer(); } };
       trayHoverTimer.Interval=TimeSpan.FromMilliseconds(40); trayHoverTimer.Tick += delegate { CheckTrayHover(); }; UpdateButtons();
       StateChanged += delegate { if (WindowState == WindowState.Minimized) HideToTray(); };
-      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; metadataRequest++; metadataTimer.Stop(); retry.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
+      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; metadataRequest++; metadataTimer.Stop(); retry.Stop(); if (updateSchedule != null) updateSchedule.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
       Content = web; Width = 1020; Height = 500; MinWidth = 0; MinHeight = 0;
       WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
       WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(0), CornerRadius=new CornerRadius(0), GlassFrameThickness=new Thickness(0) });
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-window") >= 0) { LocationChanged += delegate { LogWindowPosition(); }; Loaded += delegate { LogWindowPosition(); }; }
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-clock") >= 0) { var probe = new DispatcherTimer(); probe.Interval = TimeSpan.FromSeconds(1); probe.Tick += delegate { try { if (wanted) File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"playback-clock.log"),DateTimeOffset.Now.ToString("o")+" position="+player.Position.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)+" buffering="+player.BufferingProgress.ToString(System.Globalization.CultureInfo.InvariantCulture)+" volume="+player.Volume.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }; probe.Start(); }
       var markerTimer=new DispatcherTimer(); markerTimer.Interval=TimeSpan.FromMilliseconds(50); markerTimer.Tick += delegate { while(experimentalMarkers.Count>0 && audioPlaying && player.Position.TotalSeconds>=experimentalMarkers.Peek().Position) { var mark=experimentalMarkers.Dequeue(); TraceAttempt(attemptId,"icy-reached-"+mark.Position.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)); PublishIcy(mark); } if (audioPlaying && audibleTitle != null && currentTrack != null) PushProgress(); }; markerTimer.Start();
-      Loaded += async delegate { SetCompact(isCompact); await InitializeWeb(); CheckUpdates(false); await LoadCatalogue(); PushState(); };
+      Loaded += async delegate { SetCompact(isCompact); await InitializeWeb(); CheckUpdates(false); updateSchedule = new UpdateSchedule(TimeSpan.FromHours(3), () => CheckUpdates(false)); updateSchedule.Start(); await LoadCatalogue(); PushState(); };
     }
     async void CheckUpdates(bool manual) {
       if (manual) updateManualRequested=true;
