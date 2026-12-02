@@ -1,5 +1,5 @@
-; NET FM 1.0. Проверки выпуска выполняются отдельно.
-#define AppVersion "1.0.0"
+; NET FM 1.0.1. Проверки выпуска выполняются отдельно.
+#define AppVersion "1.0.1"
 [Setup]
 AppId={{FD38A08E-1E08-46E8-B176-DF511E568655}
 AppName=NET FM
@@ -21,6 +21,10 @@ SolidCompression=yes
 WizardStyle=modern
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+[Messages]
+FinishedLabel=NET FM установлен.
+FinishedLabelNoIcons=NET FM установлен.
+
 [Files]
 Source: "..\NET-FM-ICY-candidate.exe"; DestDir: "{app}"; DestName: "NET-FM.exe"; Flags: ignoreversion
 Source: "..\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion

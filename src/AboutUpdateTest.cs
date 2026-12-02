@@ -8,8 +8,9 @@ namespace NetFm {
       string[] expected={"UpWave Radio","The Protons Radio","GangstaShit Radio","SteelBalls Radio","MiroByte Radio","Jah Radio","Other A","Other B"};
       Assert(input.OrderBy(s=>StationOrder.Rank("",s)).SequenceEqual(expected),"station order / stable unknowns");
       Assert(StationOrder.Rank("upwaveradio","")==0 && StationOrder.Rank("theprotonsradio","")==1,"station ids");
-      Assert(UpdateChecker.Evaluate("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false}").State=="current","same version is current");
+      Assert(UpdateChecker.Evaluate("{\"tag_name\":\"v1.0.0\",\"draft\":false,\"prerelease\":false}").State=="current","older version is current");
       Assert(UpdateChecker.Evaluate("{\"tag_name\":\"v0.9.9\",\"draft\":false,\"prerelease\":false}").State=="current","older version is not an update");
+      Assert(UpdateChecker.Evaluate("{\"tag_name\":\"v1.0.1\",\"draft\":false,\"prerelease\":false}").State=="current","same version is current");
       var valid=UpdateChecker.Evaluate("{\"tag_name\":\"v1.2.3\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"NET-FM-Setup.exe\",\"state\":\"uploaded\",\"browser_download_url\":\"https://github.com/omhotey/Net-FM-Player-Windows/releases/download/v1.2.3/NET-FM-Setup.exe\"}]}");
       Assert(valid.State=="available" && valid.Version=="v1.2.3" && UpdateChecker.IsReleaseUrl(valid.Url),"stable release");
       Assert(UpdateChecker.Evaluate("{\"tag_name\":\"v1.2.3\",\"draft\":false,\"prerelease\":false,\"assets\":[]}").State=="error","missing installer");
