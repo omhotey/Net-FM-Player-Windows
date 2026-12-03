@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id), root=$('player'), list=$('station-list');
 const send = message => window.chrome.webview.postMessage(message);
-let state = null, stationReady=false, trackReady=false, shownTrack='';
+let state = null, stationReady=false, trackReady=false, shownTrack='', coverRevision=0;
 // Character reveal adapted from NET FM Player 0.3.2, GPL-2.0-or-later.
 let metadataVersion=0, metadataText='';
 function showMetadata(title,artist){
@@ -20,12 +20,14 @@ function showMetadata(title,artist){
   }
   reveal($('title'),title,0);reveal($('artist'),artist,90);measureTitle();
 }
-function renderCover(){ $('cover').className='nfp__cover'+(trackReady?'':stationReady?' is-fallback-art':' is-placeholder'); $('track-art').hidden=!trackReady; }
+function renderCover(){ $('cover').className='nfp__cover'+(trackReady?'':stationReady?' is-fallback-art':' is-placeholder'); $('track-art').classList.toggle('is-visible',trackReady); }
 const tonearmClock=makeTonearmClock();
-function renderTonearm(){if(!state)return;const result=tonearmClock(state,performance.now()),scene=document.querySelector('.nfp__vinyl-media').getBoundingClientRect().width;if(!scene)return;const bounds=tonearmBounds(scene),angle=bounds.outer+(bounds.inner-bounds.outer)*result.progress;if(result.changed){root.classList.add('is-track-changing');setTimeout(()=>root.classList.remove('is-track-changing'),600);}root.style.setProperty('--nfp-tonearm-angle',angle.toFixed(3)+'deg');}
+let tonearmSceneWidth=0, cachedTonearmBounds=null;
+function renderTonearm(){if(!state)return;const result=tonearmClock(state,performance.now()),scene=document.querySelector('.nfp__vinyl-media').getBoundingClientRect().width;if(!scene)return;if(scene!==tonearmSceneWidth || !cachedTonearmBounds){tonearmSceneWidth=scene;cachedTonearmBounds=tonearmBounds(scene);}const bounds=cachedTonearmBounds,angle=bounds.outer+(bounds.inner-bounds.outer)*result.progress;if(result.changed){root.classList.add('is-track-changing');setTimeout(()=>root.classList.remove('is-track-changing'),600);}root.style.setProperty('--nfp-tonearm-angle',angle.toFixed(3)+'deg');}
 setInterval(renderTonearm,250);
 // Title overflow measurement adapted from NET FM Player 0.3.2 (GPL-2.0-or-later).
-function measureTitle(){requestAnimationFrame(()=>{const w=document.querySelector('.nfp__title-window'),t=$('title');const distance=Math.max(0,Math.ceil(t.scrollWidth-w.clientWidth));w.style.setProperty('--nfp-title-distance',distance+'px');w.style.setProperty('--nfp-title-duration',Math.max(5,distance/28+3)+'s');w.classList.toggle('is-overflowing',distance>1);});}
+let titleMeasurePending=false;
+function measureTitle(){if(titleMeasurePending)return;titleMeasurePending=true;requestAnimationFrame(()=>{titleMeasurePending=false;const w=document.querySelector('.nfp__title-window'),t=$('title');const distance=Math.max(0,Math.ceil(t.scrollWidth-w.clientWidth));w.style.setProperty('--nfp-title-distance',distance+'px');w.style.setProperty('--nfp-title-duration',Math.max(5,distance/28+3)+'s');w.classList.toggle('is-overflowing',distance>1);});}
 new ResizeObserver(measureTitle).observe(document.querySelector('.nfp__title-window'));
 $('play').addEventListener('click',()=>send({action:'toggle'}));
 $('compact').addEventListener('click',()=>send({action:'compact'}));
@@ -62,15 +64,16 @@ function renderUpdate(data){
   $('check-update-label').textContent=labels[status]||labels.error;
 }
 window.chrome.webview.addEventListener('message',e=>{
+  if(e.data.kind==='startup-reveal'){document.body.classList.add('is-revealed');return;}
   if(e.data.kind==='show-about'){showAbout();return;}
   if(e.data.kind==='update'){renderUpdate(e.data);return;}
   if(e.data.kind==='progress'){if(state&&state.id===e.data.id&&state.trackKey===e.data.trackKey){state.trackElapsed=e.data.trackElapsed;state.upcomingTrackKey=e.data.upcomingTrackKey;renderTonearm();}return;}
-  if(e.data.kind==='cover'){if(state&&e.data.id===state.id&&e.data.trackKey===state.trackKey){trackReady=false;$('track-art').hidden=true;$('track-art').removeAttribute('src');if(e.data.data)$('track-art').src=e.data.data;renderCover();}return;}
+  if(e.data.kind==='cover'){if(state&&e.data.id===state.id&&e.data.trackKey===state.trackKey){const revision=++coverRevision, data=e.data.data;trackReady=false;renderCover();setTimeout(()=>{if(revision!==coverRevision)return;if(data){$('track-art').dataset.track=shownTrack;$('track-art').src=data;}else $('track-art').removeAttribute('src');},matchMedia('(prefers-reduced-motion: reduce)').matches?0:320);}return;}
   state=e.data; renderTonearm(); $('station-name').textContent=(state.listeners==null?'—':state.listeners)+' СЛУШАЮТ · '+(state.station||'Нет станций'); $('placeholder-name').textContent=state.station||'NET FM';
   showMetadata(state.title||'',state.artist||'');
-  root.classList.toggle('is-playing',state.audibleState); root.classList.toggle('is-live',state.audibleState); root.classList.toggle('is-connecting',state.playing&&!state.audibleState); $('play').setAttribute('aria-label',state.playing?'Пауза':'Включить радио'); $('play').disabled=!state.ready;
+  root.classList.toggle('is-playing',state.audibleState); root.classList.toggle('is-live',state.audibleState); root.classList.toggle('is-connecting',state.playing&&(!state.audibleState||state.switching)); $('play').setAttribute('aria-label',state.playing?'Пауза':'Включить радио'); $('play').disabled=!state.ready;
   const layoutLabel=state.compact?'Горизонтальная компоновка':'Вертикальная компоновка'; $('compact').setAttribute('aria-label',layoutLabel); $('compact').title=layoutLabel; $('volume').value=state.volume; $('mute').setAttribute('aria-pressed',String(state.muted));
-  const track=state.id+':'+state.trackKey; if(track!==shownTrack){shownTrack=track;trackReady=false;$('track-art').hidden=true;$('track-art').removeAttribute('src');renderCover();}
+  const track=state.id+':'+state.trackKey; if(track!==shownTrack){shownTrack=track;coverRevision++;trackReady=false;renderCover();}
   if ($('station-art').dataset.url !== state.stationArt) { stationReady=false; $('station-art').dataset.url=state.stationArt; $('station-art').removeAttribute('src'); if(state.stationArt) $('station-art').src=state.stationArt; renderCover(); }
   list.replaceChildren(); for(const s of state.stations){const b=document.createElement('button');b.type='button';b.textContent=s.Name;if(s.Id===state.id)b.setAttribute('aria-current','true');b.addEventListener('click',()=>{send({action:'station',id:s.Id});list.hidden=true;$('menu').setAttribute('aria-expanded','false');});list.append(b);} const about=document.createElement('button');about.type='button';about.className='nfp__about-option';about.textContent='О приложении';about.addEventListener('click',showAbout);list.append(about);fitStationMenu();
   $('quality').replaceChildren(); for(const stream of state.streams){const b=document.createElement('button');b.type='button';b.textContent=stream.label;b.classList.toggle('is-active',stream.active);b.setAttribute('aria-pressed',String(stream.active));b.addEventListener('click',()=>send({action:'stream',index:stream.index}));$('quality').append(b);}
@@ -78,6 +81,6 @@ window.chrome.webview.addEventListener('message',e=>{
 });
 $('station-art').addEventListener('load',()=>{stationReady=true;renderCover();});
 $('station-art').addEventListener('error',()=>{stationReady=false;renderCover();});
-$('track-art').addEventListener('load',()=>{trackReady=true;renderCover();});
+$('track-art').addEventListener('load',()=>{if($('track-art').dataset.track!==shownTrack)return;trackReady=true;renderCover();});
 $('track-art').addEventListener('error',()=>{trackReady=false;renderCover();});
 send({action:'ready'});

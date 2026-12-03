@@ -20,6 +20,7 @@ using System.Windows.Interop;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using NetFmExperimental;
+using MediaPlayer = NetFm.AdaptiveMediaPlayer;
 using Forms = System.Windows.Forms;
 
 namespace NetFm {
@@ -97,6 +98,8 @@ namespace NetFm {
   }
   sealed class PlayerWindow : Window {
     sealed class TimedIcy { public double Position; public string Title; }
+    sealed class PendingQuality { public MediaPlayer Player; public StreamBridge Bridge; public string Url; public int Attempt; public bool Committed; public readonly Queue<TimedIcy> Markers = new Queue<TimedIcy>(); public DispatcherTimer Timeout; public System.Diagnostics.Stopwatch Watch; }
+    PendingQuality pendingQuality; string activeStreamUrl;
     readonly Queue<TimedIcy> experimentalMarkers = new Queue<TimedIcy>();
     TrackInfo apiTrack; string audibleTitle, audibleRaw; bool firstTrackTimingUnknown; double audibleMarker, audibleBaseElapsed; DateTimeOffset apiSampleTime;
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -145,6 +148,12 @@ namespace NetFm {
     readonly DispatcherTimer metadataTimer = new DispatcherTimer();
     UpdateSchedule updateSchedule;
     readonly WebView2 web = new WebView2();
+    readonly TextBlock startupMessage = new TextBlock { Foreground=Brushes.DimGray, FontSize=18, TextAlignment=TextAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center };
+    readonly StackPanel startupContent = new StackPanel { HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center };
+    readonly StackPanel startupIndicator = new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Center, Margin=new Thickness(0,14,0,0) };
+    readonly Button startupClose = new Button { Content="×", FontSize=20, Width=40, Height=32, HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Top, Visibility=Visibility.Collapsed, ToolTip="Закрыть" };
+    bool startupStarted;
+    void ShowStartupError() { startupMessage.Text="Не удалось загрузить плеер. Перезапустите приложение."; startupIndicator.Visibility=Visibility.Collapsed; startupClose.Visibility=Visibility.Visible; }
     readonly JavaScriptSerializer messageSerializer = new JavaScriptSerializer();
     UpdateResult updateResult = new UpdateResult { State="idle" };
     bool updateChecking, updateManualRequested;
@@ -177,7 +186,7 @@ namespace NetFm {
       refresh.Content = "Обновить"; refresh.Margin = new Thickness(8,0,0,0); refresh.Padding = new Thickness(10,7,10,7); buttons.Children.Add(refresh);
       status.Margin = new Thickness(0,18,0,0); status.TextWrapping = TextWrapping.Wrap; status.Text = "Загрузка каталога…"; panel.Children.Add(status);
       play.Click += delegate { Toggle(); }; refresh.Click += async delegate { await LoadCatalogue(); }; compact.Click += delegate { SetCompact(!isCompact); };
-      stations.SelectionChanged += delegate { var selected = stations.SelectedItem as Station; if (selected != null) { streamUrl = selected.Url; stationArt = ""; currentTrack = null; apiTrack=null; audibleTitle=null; metadataSample++; trackTitle.Text = "Загрузка данных эфира…"; artist.Text = ""; artwork.Source = null; RefreshStationArt(); RefreshMetadata(); if (wanted) { attempts = 0; StartStream(); } PushState(); } };
+      stations.SelectionChanged += delegate { var selected = stations.SelectedItem as Station; if (selected != null) { streamUrl = PreferredStream(selected); stationArt = ""; currentTrack = null; apiTrack=null; audibleTitle=null; metadataSample++; trackTitle.Text = "Загрузка данных эфира…"; artist.Text = ""; artwork.Source = null; RefreshStationArt(); RefreshMetadata(); if (wanted) { attempts = 0; StartStream(); } PushState(); } };
       BindPlayer(player);
       retry.Tick += delegate { retry.Stop(); if (wanted) StartStream(); };
       metadataTimer.Interval = TimeSpan.FromSeconds(20); metadataTimer.Tick += delegate { RefreshMetadata(); }; metadataTimer.Start();
@@ -220,14 +229,14 @@ namespace NetFm {
       tray.MouseDoubleClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button==Forms.MouseButtons.Left) { trayDoubleClickAt=DateTime.UtcNow; HideTrayPanel(); ShowPlayer(); } };
       trayHoverTimer.Interval=TimeSpan.FromMilliseconds(40); trayHoverTimer.Tick += delegate { CheckTrayHover(); }; UpdateButtons();
       StateChanged += delegate { if (WindowState == WindowState.Minimized) HideToTray(); };
-      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; metadataRequest++; metadataTimer.Stop(); retry.Stop(); if (updateSchedule != null) updateSchedule.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
-      Content = web; Width = 1020; Height = 500; MinWidth = 0; MinHeight = 0;
+      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; CancelPendingQuality(); metadataRequest++; metadataTimer.Stop(); retry.Stop(); if (updateSchedule != null) updateSchedule.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
+      var startupGrid = new Grid { Background=TrayBrush("#D8CAAD") }; web.Visibility=Visibility.Hidden; startupGrid.Children.Add(web); startupMessage.Inlines.Add(new System.Windows.Documents.Run("NET FM") { FontWeight=FontWeights.Bold }); startupMessage.Inlines.Add(new System.Windows.Documents.LineBreak()); startupMessage.Inlines.Add(new System.Windows.Documents.Run("Подготовка плеера")); startupContent.Children.Add(startupMessage); for(int i=0;i<3;i++) { var dot=new System.Windows.Shapes.Ellipse { Width=8, Height=8, Margin=new Thickness(4,0,4,0), Fill=TrayBrush("#16884B"), Opacity=.25 }; var pulse=new DoubleAnimation(.25,1,TimeSpan.FromMilliseconds(420)) { AutoReverse=true, RepeatBehavior=RepeatBehavior.Forever, BeginTime=TimeSpan.FromMilliseconds(i*140) }; dot.BeginAnimation(UIElement.OpacityProperty,pulse); startupIndicator.Children.Add(dot); } startupContent.Children.Add(startupIndicator); startupGrid.Children.Add(startupContent); startupGrid.Children.Add(startupClose); startupClose.Click += delegate { exiting=true; Close(); }; Content = startupGrid; Width = 1020; Height = 500; MinWidth = 0; MinHeight = 0;
       WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
       WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(0), CornerRadius=new CornerRadius(0), GlassFrameThickness=new Thickness(0) });
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-window") >= 0) { LocationChanged += delegate { LogWindowPosition(); }; Loaded += delegate { LogWindowPosition(); }; }
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-clock") >= 0) { var probe = new DispatcherTimer(); probe.Interval = TimeSpan.FromSeconds(1); probe.Tick += delegate { try { if (wanted) File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"playback-clock.log"),DateTimeOffset.Now.ToString("o")+" position="+player.Position.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)+" buffering="+player.BufferingProgress.ToString(System.Globalization.CultureInfo.InvariantCulture)+" volume="+player.Volume.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }; probe.Start(); }
       var markerTimer=new DispatcherTimer(); markerTimer.Interval=TimeSpan.FromMilliseconds(50); markerTimer.Tick += delegate { while(experimentalMarkers.Count>0 && audioPlaying && player.Position.TotalSeconds>=experimentalMarkers.Peek().Position) { var mark=experimentalMarkers.Dequeue(); TraceAttempt(attemptId,"icy-reached-"+mark.Position.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)); PublishIcy(mark); } if (audioPlaying && audibleTitle != null && currentTrack != null) PushProgress(); }; markerTimer.Start();
-      Loaded += async delegate { SetCompact(isCompact); await InitializeWeb(); CheckUpdates(false); updateSchedule = new UpdateSchedule(TimeSpan.FromHours(3), () => CheckUpdates(false)); updateSchedule.Start(); await LoadCatalogue(); PushState(); };
+      Loaded += async delegate { if (startupStarted) return; startupStarted=true; SetCompact(isCompact); var catalogueTask=LoadCatalogue(); try { await InitializeWeb(); CheckUpdates(false); updateSchedule = new UpdateSchedule(TimeSpan.FromHours(3), () => CheckUpdates(false)); updateSchedule.Start(); await catalogueTask; PushState(); } catch { ShowStartupError(); } };
     }
     async void CheckUpdates(bool manual) {
       if (manual) updateManualRequested=true;
@@ -331,21 +340,72 @@ namespace NetFm {
       foreach (Station station in stations.Items) { var item = new Forms.ToolStripMenuItem(station.Name) { Checked = station == current }; item.Click += delegate { stations.SelectedItem = station; }; trayStations.DropDownItems.Add(item); }
       trayStations.Enabled = trayStations.DropDownItems.Count > 0;
       trayQuality.DropDownItems.Clear();
-      if (current != null) foreach (StreamChoice choice in current.Streams) { var item = new Forms.ToolStripMenuItem(choice.Label) { Checked = choice.Url == streamUrl }; item.Click += delegate { streamUrl = choice.Url; if (wanted) StartStream(); PushState(); }; trayQuality.DropDownItems.Add(item); }
+      if (current != null) foreach (StreamChoice choice in current.Streams) { var item = new Forms.ToolStripMenuItem(choice.Label) { Checked = choice.Url == streamUrl }; item.Click += delegate { SelectQuality(choice.Url); }; trayQuality.DropDownItems.Add(item); }
       trayQuality.Enabled = trayQuality.DropDownItems.Count > 0;
       updatingTrayVolume = true; trayVolume.Value = (int)Math.Round(volume.Level * 100); updatingTrayVolume = false;
       trayMute.Text = volume.Muted ? "Включить звук" : "Выключить звук";
     }
     void SetCompact(bool value) { isCompact = value; double targetWidth = value ? 430 : 1020, targetHeight = value ? 800 : 500; var area = SystemParameters.WorkArea; double scale = Math.Min(1.0, Math.Min(area.Width / 1020.0, area.Height / 800.0)); if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-small") >= 0) scale=Math.Min(scale,.65); Width = targetWidth * scale; Height = targetHeight * scale; web.ZoomFactor = scale; compact.Content = value ? "Горизонтально" : "Вертикально"; PushState(); }
     void AdjustVolume(double steps) { if (Double.IsNaN(steps) || Double.IsInfinity(steps) || steps==0) return; volume.SetLevel(volume.Level + steps * .05); trayHoverSeen=DateTime.UtcNow; PushState(); }
-    void Toggle() { if (wanted) { wanted = false; audioPlaying = false; attemptId++; experimentalMarkers.Clear(); retry.Stop(); volume.Detach(); player.Close(); if (bridge != null) { bridge.Dispose(); bridge = null; } SetStatus("Пауза"); } else if (stations.SelectedItem != null) { wanted = true; attempts = 0; StartStream(); } UpdateButtons(); }
+    void Toggle() { if (wanted) { wanted = false; CancelPendingQuality(); audioPlaying = false; attemptId++; experimentalMarkers.Clear(); retry.Stop(); volume.Detach(); player.Close(); if (bridge != null) { bridge.Dispose(); bridge = null; } SetStatus("Пауза"); } else if (stations.SelectedItem != null) { wanted = true; attempts = 0; StartStream(); } UpdateButtons(); }
     void TraceAttempt(int id,string phase) { if(Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-clock") < 0 || id!=attemptId || attemptWatch==null)return; try { File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"icy-playback-test.log"),DateTimeOffset.Now.ToString("o")+" attempt="+id+" "+phase+" ms="+attemptWatch.ElapsedMilliseconds+" position="+player.Position.TotalSeconds.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+" desired="+volume.Level.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+" muted="+volume.Muted+" effective="+volume.Effective.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+" player="+player.Volume.ToString("F2",System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }
     void BindPlayer(MediaPlayer target) {
       target.MediaOpened += delegate(object sender,EventArgs e) { if (!Object.ReferenceEquals(target,player) || !wanted) return; volume.Attach(value => target.Volume=value); target.Play(); var played=stations.SelectedItem as Station; if (played!=null) stationPreference.Save(played.Id); TraceAttempt(attemptId,"media-opened"); audioPlaying=true; attempts=0; SetStatus("В эфире"); };
-      target.MediaFailed += delegate(object sender,ExceptionEventArgs e) { if(!Object.ReferenceEquals(target,player)) return; audioPlaying=false; ScheduleRetry(e.ErrorException.Message); };
+      target.MediaFailed += delegate(object sender,FastMediaFailureEventArgs e) { if(!Object.ReferenceEquals(target,player)) return; audioPlaying=false; ScheduleRetry(e.ErrorException.Message); };
       target.MediaEnded += delegate { if(!Object.ReferenceEquals(target,player)) return; audioPlaying=false; ScheduleRetry(); };
     }
-    void StartStream() { var s = stations.SelectedItem as Station; if (!wanted || s == null) return; audioPlaying = false; retry.Stop(); volume.Detach(); player.Close(); if (bridge != null) bridge.Dispose(); player=new MediaPlayer(); BindPlayer(player); experimentalMarkers.Clear(); audibleTitle=null; audibleMarker=0; audibleBaseElapsed=0; int thisAttempt=++attemptId; attemptWatch=System.Diagnostics.Stopwatch.StartNew(); TraceAttempt(thisAttempt,"start-"+s.Id); SetStatus("Подключение: " + s.Name); try { bridge = new StreamBridge(streamUrl ?? s.Url,phase => Dispatcher.BeginInvoke(new Action(() => TraceAttempt(thisAttempt,phase))), (seconds,title) => Dispatcher.BeginInvoke(new Action(() => { if(thisAttempt!=attemptId)return; TraceAttempt(thisAttempt,"icy-arrived-"+seconds.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)); if(experimentalMarkers.Count<64)experimentalMarkers.Enqueue(new TimedIcy { Position=seconds, Title=title }); }))); player.Open(bridge.Address); } catch (Exception ex) { TraceAttempt(thisAttempt,"error"); ScheduleRetry(ex.Message); } }
+    void StartStream() { var s = stations.SelectedItem as Station; if (!wanted || s == null) return; CancelPendingQuality(); activeStreamUrl = streamUrl ?? s.Url; audioPlaying = false; retry.Stop(); volume.Detach(); player.Close(); if (bridge != null) bridge.Dispose(); player=new MediaPlayer(); BindPlayer(player); experimentalMarkers.Clear(); audibleTitle=null; audibleMarker=0; audibleBaseElapsed=0; int thisAttempt=++attemptId; attemptWatch=System.Diagnostics.Stopwatch.StartNew(); TraceAttempt(thisAttempt,"start-"+s.Id); SetStatus("Подключение: " + s.Name); try { bridge = new StreamBridge(streamUrl ?? s.Url,phase => Dispatcher.BeginInvoke(new Action(() => TraceAttempt(thisAttempt,phase))), (seconds,title) => Dispatcher.BeginInvoke(new Action(() => { if(thisAttempt!=attemptId)return; TraceAttempt(thisAttempt,"icy-arrived-"+seconds.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)); if(experimentalMarkers.Count<64)experimentalMarkers.Enqueue(new TimedIcy { Position=seconds, Title=title }); }))); player.Open(bridge.Address); } catch (Exception ex) { TraceAttempt(thisAttempt,"error"); ScheduleRetry(ex.Message); } }
+    void CancelPendingQuality() {
+      var pending=pendingQuality; pendingQuality=null; if(pending==null)return;
+      if(pending.Timeout!=null)pending.Timeout.Stop();
+      pending.Player.Close(); if(pending.Bridge!=null)pending.Bridge.Dispose();
+    }
+    string PreferredStream(Station station) {
+      string label=StationPreference.ForQuality().Read();
+      var choice=station.Streams.Find(s => s.Label==label);
+      return choice == null ? station.Url : choice.Url;
+    }
+    void SelectQuality(string url) {
+      if(String.IsNullOrEmpty(url))return;
+      var station=stations.SelectedItem as Station;
+      var choice=station == null ? null : station.Streams.Find(s => s.Url==url);
+      if(choice != null && choice.Label.EndsWith(" kbps",StringComparison.Ordinal)) StationPreference.ForQuality().Save(choice.Label);
+      if(pendingQuality!=null && pendingQuality.Url==url)return;
+      CancelPendingQuality(); streamUrl=url;
+      if(!wanted) { PushState(); return; }
+      if(!audioPlaying) { StartStream(); PushState(); return; }
+      if(url==activeStreamUrl) { SetStatus("В эфире"); PushState(); return; }
+      var pending=new PendingQuality { Player=new MediaPlayer(), Url=url, Watch=System.Diagnostics.Stopwatch.StartNew() };
+      pendingQuality=pending;
+      pending.Player.MediaOpened += delegate {
+        if(!Object.ReferenceEquals(pendingQuality,pending) || !wanted)return;
+        pending.Timeout.Stop(); pendingQuality=null;
+        volume.Detach(); player.Close(); if(bridge!=null)bridge.Dispose();
+        player=pending.Player; bridge=pending.Bridge; activeStreamUrl=pending.Url;
+        pending.Attempt=++attemptId; pending.Committed=true; attemptWatch=pending.Watch;
+        experimentalMarkers.Clear(); while(pending.Markers.Count>0)experimentalMarkers.Enqueue(pending.Markers.Dequeue());
+        audibleTitle=null; audibleRaw=null; audibleMarker=0; audibleBaseElapsed=0;
+        BindPlayer(player); volume.Attach(value => player.Volume=value); player.Play();
+        audioPlaying=true; attempts=0; SetStatus("В эфире"); TraceAttempt(attemptId,"quality-committed"); PushState();
+      };
+      pending.Player.MediaFailed += delegate { FailPendingQuality(pending); };
+      pending.Timeout=new DispatcherTimer { Interval=TimeSpan.FromSeconds(20) };
+      pending.Timeout.Tick += delegate { FailPendingQuality(pending); };
+      try {
+        pending.Bridge=new StreamBridge(url, phase => Dispatcher.BeginInvoke(new Action(() => { if(Object.ReferenceEquals(pendingQuality,pending))TraceAttempt(attemptId,"quality-pending-"+phase); })),
+          (seconds,title) => Dispatcher.BeginInvoke(new Action(() => {
+            var marker=new TimedIcy { Position=seconds, Title=title };
+            if(Object.ReferenceEquals(pendingQuality,pending)) { if(pending.Markers.Count<64)pending.Markers.Enqueue(marker); }
+            else if(pending.Committed && pending.Attempt==attemptId && Object.ReferenceEquals(player,pending.Player)) { if(experimentalMarkers.Count<64)experimentalMarkers.Enqueue(marker); }
+          })));
+        pending.Timeout.Start(); pending.Player.Open(pending.Bridge.Address); TraceAttempt(attemptId,"quality-pending-start");
+        SetStatus("Переключение качества…"); PushState();
+      } catch { FailPendingQuality(pending); }
+    }
+    void FailPendingQuality(PendingQuality pending) {
+      if(!Object.ReferenceEquals(pendingQuality,pending))return;
+      CancelPendingQuality(); streamUrl=activeStreamUrl; SetStatus("Не удалось переключить качество"); PushState();
+    }
     void ScheduleRetry(string detail = null) { if (!wanted || retry.IsEnabled) return; SetStatus("Ошибка потока. Повторное подключение…" + (detail == null ? "" : " " + detail)); retry.Interval = TimeSpan.FromSeconds(Math.Min(30, 2 * Math.Pow(2, Math.Min(attempts++, 4)))); retry.Start(); }
     static string GetCatalogue() {
       var req = (HttpWebRequest)WebRequest.Create(Endpoint); req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.AllowAutoRedirect = false; req.Accept = "application/json";
@@ -455,12 +515,13 @@ namespace NetFm {
       var station = stations.SelectedItem as Station; if (station == null) return; int request = ++metadataRequest; string id = station.Id;
       try { var info = await Task.Run(() => FetchTrack(id)); var current = stations.SelectedItem as Station; if (request != metadataRequest || current == null || current.Id != id || exiting) return;
         apiTrack=info; apiSampleTime=DateTimeOffset.UtcNow;
+        if(wanted && audioPlaying && audibleTitle==null && currentTrack!=null && experimentalMarkers.Count>0) return;
         if(wanted && audibleTitle!=null) { EstimateInitialPosition(); double left=info.Duration-info.Elapsed; metadataTimer.Interval=TimeSpan.FromSeconds(info.Duration>0?Math.Max(2,Math.Min(20,left-1)):20); RenderIcy(audibleRaw); return; }
         if (currentTrack != null && currentTrack.Key == info.Key && currentTrack.ArtworkUrl == info.ArtworkUrl) { info.Artwork=currentTrack.Artwork; info.ArtworkData=currentTrack.ArtworkData; info.ArtworkHash=currentTrack.ArtworkHash; }
         currentTrack = info; metadataSample++; trackTitle.Text = String.IsNullOrWhiteSpace(info.Title) ? "Нет названия трека" : info.Title.Trim(); artist.Text = info.Artist ?? ""; artwork.Source = info.Artwork;
         double remaining = info.Duration - info.Elapsed; metadataTimer.Interval = TimeSpan.FromSeconds(info.Duration > 0 ? Math.Max(2,Math.Min(20,remaining - 1)) : 20); PushState();
         if (!String.IsNullOrEmpty(info.ArtworkUrl) && info.ArtworkData == null) LoadArtwork(id,info.Key,info.ArtworkUrl);
-      } catch { if (request == metadataRequest && !exiting && !(wanted && audibleTitle != null)) { currentTrack = null; metadataSample++; trackTitle.Text = "Данные эфира недоступны"; artist.Text = ""; artwork.Source = null; PushState(); } }
+      } catch { if (request == metadataRequest && !exiting && !(wanted && (audibleTitle != null || (audioPlaying && currentTrack != null && experimentalMarkers.Count > 0)))) { currentTrack = null; metadataSample++; trackTitle.Text = "Данные эфира недоступны"; artist.Text = ""; artwork.Source = null; PushState(); } }
     }
     async void LoadArtwork(string id, string key, string url) {
       var loaded = await Task.Run(() => FetchArtwork(url)); var station = stations.SelectedItem as Station;
@@ -474,13 +535,14 @@ namespace NetFm {
       web.CoreWebView2.Settings.AreDevToolsEnabled = false; web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false; web.CoreWebView2.Settings.IsZoomControlEnabled = false;
       web.CoreWebView2.SetVirtualHostNameToFolderMapping("netfm.local",directory,CoreWebView2HostResourceAccessKind.DenyCors);
       web.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e) { Uri u; if (!Uri.TryCreate(e.Uri,UriKind.Absolute,out u) || u.Scheme != "https" || u.Host != "netfm.local") e.Cancel = true; };
+      web.CoreWebView2.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs e) { if (!e.IsSuccess && !webReady && !exiting) ShowStartupError(); };
       web.CoreWebView2.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
       web.CoreWebView2.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs e) { HandleMessage(e.WebMessageAsJson); };
       web.Source = new Uri("https://netfm.local/index.html");
     }
     void HandleMessage(string json) {
       try { var m = messageSerializer.DeserializeObject(json) as Dictionary<string,object>; if (m == null || !m.ContainsKey("action")) return; string action = m["action"] as string;
-        if (action == "ready") { webReady = true; PushState(); PublishUpdate(updateResult); if (pendingTrayAbout) { pendingTrayAbout=false; web.CoreWebView2.PostWebMessageAsJson("{\"kind\":\"show-about\"}"); } }
+        if (action == "ready") { webReady = true; var fade = new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(180)); fade.Completed += delegate { if (exiting) return; startupContent.Visibility=Visibility.Collapsed; web.Visibility=Visibility.Visible; web.CoreWebView2.PostWebMessageAsJson("{\"kind\":\"startup-reveal\"}"); }; startupContent.BeginAnimation(UIElement.OpacityProperty,fade); PushState(); PublishUpdate(updateResult); if (pendingTrayAbout) { pendingTrayAbout=false; web.CoreWebView2.PostWebMessageAsJson("{\"kind\":\"show-about\"}"); } }
         else if (action == "layout-metrics" && Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-layout") >= 0 && m.ContainsKey("data")) { File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"layout-verification.jsonl"),messageSerializer.Serialize(m["data"])+Environment.NewLine); }
         else if (action == "drag") BeginMoveOrResize(2);
         else if (action == "minimize") WindowState = WindowState.Minimized;
@@ -488,7 +550,7 @@ namespace NetFm {
         else if (action == "toggle") Toggle();
         else if (action == "compact") SetCompact(!isCompact);
         else if (action == "station" && m.ContainsKey("id")) { string id = m["id"] as string; foreach (Station station in stations.Items) if (station.Id == id) { stations.SelectedItem = station; break; } PushState(); }
-        else if (action == "stream" && m.ContainsKey("index")) { var selected = stations.SelectedItem as Station; int index = Convert.ToInt32(m["index"]); if (selected != null && index >= 0 && index < selected.Streams.Count) { streamUrl = selected.Streams[index].Url; if (wanted) StartStream(); PushState(); } }
+        else if (action == "stream" && m.ContainsKey("index")) { var selected = stations.SelectedItem as Station; int index = Convert.ToInt32(m["index"]); if (selected != null && index >= 0 && index < selected.Streams.Count) { SelectQuality(selected.Streams[index].Url); } }
         else if (action == "volume" && m.ContainsKey("value")) { double v = Convert.ToDouble(m["value"],System.Globalization.CultureInfo.InvariantCulture); if (!Double.IsNaN(v) && !Double.IsInfinity(v)) { volume.SetLevel(v); TraceAttempt(attemptId,"volume-change"); PushState(); } }
         else if (action == "volume-step" && m.ContainsKey("value")) { double step = Convert.ToDouble(m["value"],System.Globalization.CultureInfo.InvariantCulture); if (step >= -1 && step <= 1) AdjustVolume(step); }
         else if (action == "mute") { volume.ToggleMute(); TraceAttempt(attemptId,"mute-change"); PushState(); }
@@ -519,7 +581,7 @@ namespace NetFm {
       if (positionFromPlayer && currentTrack.Duration > 0) position = Math.Max(0,Math.Min(currentTrack.Duration,audibleBaseElapsed + Math.Max(0,player.Position.TotalSeconds-audibleMarker)));
       string upcomingKey = "";
       if (audioPlaying && audibleTitle != null && experimentalMarkers.Count > 0) { var next=experimentalMarkers.Peek(); double remaining=next.Position-player.Position.TotalSeconds; string nextTitle=NormalizeIcy(next.Title); if (remaining>0 && remaining<=0.9 && nextTitle!=audibleTitle) upcomingKey="icy:"+nextTitle; }
-      web.CoreWebView2.PostWebMessageAsJson(messageSerializer.Serialize(new { id = id, station = current == null ? "" : current.Name, stationArt=stationArt, stations = items, streams=streams, title = trackTitle.Text, artist = artist.Text, status = status.Text, playing = wanted, audibleState=audioPlaying, ready = current != null, compact = isCompact, volume = volume.Level, muted = volume.Muted, trackKey = key, upcomingTrackKey=upcomingKey, listeners = currentTrack == null ? null : currentTrack.ListenerCount, trackDuration = currentTrack == null ? 0 : currentTrack.Duration, trackElapsed = position, positionFromPlayer=positionFromPlayer, trackSample = metadataSample, verifyLayout=Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-layout") >= 0 }));
+      web.CoreWebView2.PostWebMessageAsJson(messageSerializer.Serialize(new { id = id, station = current == null ? "" : current.Name, stationArt=stationArt, stations = items, streams=streams, title = trackTitle.Text, artist = artist.Text, status = status.Text, playing = wanted, audibleState=audioPlaying, switching=pendingQuality != null, ready = current != null, compact = isCompact, volume = volume.Level, muted = volume.Muted, trackKey = key, upcomingTrackKey=upcomingKey, listeners = currentTrack == null ? null : currentTrack.ListenerCount, trackDuration = currentTrack == null ? 0 : currentTrack.Duration, trackElapsed = position, positionFromPlayer=positionFromPlayer, trackSample = metadataSample, verifyLayout=Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-layout") >= 0 }));
       string stamp = id + ":" + key + ":" + (currentTrack == null ? "" : currentTrack.ArtworkHash ?? "");
       if (stamp != lastArtStamp) { lastArtStamp=stamp; messageSerializer.MaxJsonLength=3*1024*1024; web.CoreWebView2.PostWebMessageAsJson(messageSerializer.Serialize(new { kind="cover", id=id, trackKey=key, data=currentTrack == null ? "" : currentTrack.ArtworkData ?? "" })); }
     }

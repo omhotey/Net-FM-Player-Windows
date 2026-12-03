@@ -11,6 +11,9 @@ namespace NetFm {
     public static StationPreference ForMiniPlayer() {
       return new StationPreference(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NET-FM","WindowsPlayer","mini-player.txt"));
     }
+    public static StationPreference ForQuality() {
+      return new StationPreference(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NET-FM","WindowsPlayer","preferred-quality.txt"));
+    }
     public string Read() {
       try { if (!File.Exists(path)) return null; var info=new FileInfo(path); if (info.Length>512) return null; string value=File.ReadAllText(path,Encoding.UTF8).Trim(); return Valid(value)?value:null; } catch { return null; }
     }
