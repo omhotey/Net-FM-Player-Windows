@@ -145,6 +145,7 @@ namespace NetFm {
     System.Drawing.Point trayLastMouse;
     bool trayMenuOpen;
     readonly DispatcherTimer retry = new DispatcherTimer();
+    readonly DispatcherTimer catalogueRetry = new DispatcherTimer();
     readonly DispatcherTimer metadataTimer = new DispatcherTimer();
     UpdateSchedule updateSchedule;
     readonly WebView2 web = new WebView2();
@@ -156,10 +157,10 @@ namespace NetFm {
     void ShowStartupError() { startupMessage.Text="Не удалось загрузить плеер. Перезапустите приложение."; startupIndicator.Visibility=Visibility.Collapsed; startupClose.Visibility=Visibility.Visible; }
     readonly JavaScriptSerializer messageSerializer = new JavaScriptSerializer();
     UpdateResult updateResult = new UpdateResult { State="idle" };
-    bool updateChecking, updateManualRequested;
+    bool updateChecking, updateManualRequested, updateDownloading;
     bool webReady, audioPlaying, pendingTrayAbout; string streamUrl, stationArt = "", lastArtStamp = null; int stationArtRequest;
     int metadataRequest, metadataSample; TrackInfo currentTrack;
-    bool wanted, exiting, isCompact; int attempts, attemptId; StreamBridge bridge; System.Diagnostics.Stopwatch attemptWatch;
+    bool wanted, exiting, isCompact, catalogueLoading; int attempts, attemptId; StreamBridge bridge; System.Diagnostics.Stopwatch attemptWatch;
 
     public PlayerWindow() {
       Title = "NET FM — радио"; Width = 510; Height = 535; MinWidth = 340; MinHeight = 390;
@@ -186,6 +187,8 @@ namespace NetFm {
       refresh.Content = "Обновить"; refresh.Margin = new Thickness(8,0,0,0); refresh.Padding = new Thickness(10,7,10,7); buttons.Children.Add(refresh);
       status.Margin = new Thickness(0,18,0,0); status.TextWrapping = TextWrapping.Wrap; status.Text = "Загрузка каталога…"; panel.Children.Add(status);
       play.Click += delegate { Toggle(); }; refresh.Click += async delegate { await LoadCatalogue(); }; compact.Click += delegate { SetCompact(!isCompact); };
+      catalogueRetry.Interval = TimeSpan.FromSeconds(15);
+      catalogueRetry.Tick += async delegate { catalogueRetry.Stop(); if (!exiting && !catalogueLoading && stations.Items.Count == 0) await LoadCatalogue(); };
       stations.SelectionChanged += delegate { var selected = stations.SelectedItem as Station; if (selected != null) { streamUrl = PreferredStream(selected); stationArt = ""; currentTrack = null; apiTrack=null; audibleTitle=null; metadataSample++; trackTitle.Text = "Загрузка данных эфира…"; artist.Text = ""; artwork.Source = null; RefreshStationArt(); RefreshMetadata(); if (wanted) { attempts = 0; StartStream(); } PushState(); } };
       BindPlayer(player);
       retry.Tick += delegate { retry.Stop(); if (wanted) StartStream(); };
@@ -229,27 +232,52 @@ namespace NetFm {
       tray.MouseDoubleClick += delegate(object sender, Forms.MouseEventArgs e) { if (e.Button==Forms.MouseButtons.Left) { trayDoubleClickAt=DateTime.UtcNow; HideTrayPanel(); ShowPlayer(); } };
       trayHoverTimer.Interval=TimeSpan.FromMilliseconds(40); trayHoverTimer.Tick += delegate { CheckTrayHover(); }; UpdateButtons();
       StateChanged += delegate { if (WindowState == WindowState.Minimized) HideToTray(); };
-      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; CancelPendingQuality(); metadataRequest++; metadataTimer.Stop(); retry.Stop(); if (updateSchedule != null) updateSchedule.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
+      Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting) { e.Cancel = true; HideToTray(); } else { wanted = false; CancelPendingQuality(); metadataRequest++; metadataTimer.Stop(); retry.Stop(); catalogueRetry.Stop(); if (updateSchedule != null) updateSchedule.Stop(); player.Close(); if (bridge != null) bridge.Dispose(); if (trayPanel != null) trayPanel.Close(); if (trayWheel != null) trayWheel.Dispose(); tray.Visible = false; tray.Dispose(); trayMenu.Dispose(); } };
       var startupGrid = new Grid { Background=TrayBrush("#D8CAAD") }; web.Visibility=Visibility.Hidden; startupGrid.Children.Add(web); startupMessage.Inlines.Add(new System.Windows.Documents.Run("NET FM") { FontWeight=FontWeights.Bold }); startupMessage.Inlines.Add(new System.Windows.Documents.LineBreak()); startupMessage.Inlines.Add(new System.Windows.Documents.Run("Подготовка плеера")); startupContent.Children.Add(startupMessage); for(int i=0;i<3;i++) { var dot=new System.Windows.Shapes.Ellipse { Width=8, Height=8, Margin=new Thickness(4,0,4,0), Fill=TrayBrush("#16884B"), Opacity=.25 }; var pulse=new DoubleAnimation(.25,1,TimeSpan.FromMilliseconds(420)) { AutoReverse=true, RepeatBehavior=RepeatBehavior.Forever, BeginTime=TimeSpan.FromMilliseconds(i*140) }; dot.BeginAnimation(UIElement.OpacityProperty,pulse); startupIndicator.Children.Add(dot); } startupContent.Children.Add(startupIndicator); startupGrid.Children.Add(startupContent); startupGrid.Children.Add(startupClose); startupClose.Click += delegate { exiting=true; Close(); }; Content = startupGrid; Width = 1020; Height = 500; MinWidth = 0; MinHeight = 0;
       WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
       WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, ResizeBorderThickness=new Thickness(0), CornerRadius=new CornerRadius(0), GlassFrameThickness=new Thickness(0) });
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-window") >= 0) { LocationChanged += delegate { LogWindowPosition(); }; Loaded += delegate { LogWindowPosition(); }; }
       if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-clock") >= 0) { var probe = new DispatcherTimer(); probe.Interval = TimeSpan.FromSeconds(1); probe.Tick += delegate { try { if (wanted) File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"playback-clock.log"),DateTimeOffset.Now.ToString("o")+" position="+player.Position.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)+" buffering="+player.BufferingProgress.ToString(System.Globalization.CultureInfo.InvariantCulture)+" volume="+player.Volume.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }; probe.Start(); }
       var markerTimer=new DispatcherTimer(); markerTimer.Interval=TimeSpan.FromMilliseconds(50); markerTimer.Tick += delegate { while(experimentalMarkers.Count>0 && audioPlaying && player.Position.TotalSeconds>=experimentalMarkers.Peek().Position) { var mark=experimentalMarkers.Dequeue(); TraceAttempt(attemptId,"icy-reached-"+mark.Position.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)); PublishIcy(mark); } if (audioPlaying && audibleTitle != null && currentTrack != null) PushProgress(); }; markerTimer.Start();
-      Loaded += async delegate { if (startupStarted) return; startupStarted=true; SetCompact(isCompact); var catalogueTask=LoadCatalogue(); try { await InitializeWeb(); CheckUpdates(false); updateSchedule = new UpdateSchedule(TimeSpan.FromHours(3), () => CheckUpdates(false)); updateSchedule.Start(); await catalogueTask; PushState(); } catch { ShowStartupError(); } };
+      Loaded += async delegate { if (startupStarted) return; startupStarted=true; SetCompact(isCompact); var catalogueTask=LoadCatalogue(); try { await InitializeWeb(); CheckUpdates(false); updateSchedule = new UpdateSchedule(TimeSpan.FromHours(3), () => CheckUpdates(false)); updateSchedule.Start(); await catalogueTask; if(Array.IndexOf(Environment.GetCommandLineArgs(),"--resume-update")>=0 && !wanted && stations.SelectedItem!=null)Toggle(); PushState(); } catch { ShowStartupError(); } };
     }
     async void CheckUpdates(bool manual) {
+      if (updateDownloading) return;
       if (manual) updateManualRequested=true;
       if (updateChecking) { if (manual) PublishUpdate(new UpdateResult { State="checking" }); return; }
       updateChecking=true; if (manual) PublishUpdate(new UpdateResult { State="checking" });
       var result=await Task.Run(() => UpdateChecker.Check()); bool requested=updateManualRequested; updateManualRequested=false; updateChecking=false;
-      if (exiting) return;
+      if (exiting || updateDownloading) return;
       updateResult=(result.State=="available" || requested) ? result : new UpdateResult { State="idle" };
       PublishUpdate(updateResult);
     }
     void PublishUpdate(UpdateResult result) {
       if (!webReady || web.CoreWebView2==null || exiting) return;
       web.CoreWebView2.PostWebMessageAsJson(messageSerializer.Serialize(new { kind="update", state=result.State, version=result.Version, urlAvailable=UpdateChecker.IsReleaseUrl(result.Url) }));
+    }
+    async void InstallUpdate() {
+      if(updateDownloading || updateResult.State!="available" || !UpdateChecker.IsReleaseUrl(updateResult.Url))return;
+      var selected=updateResult;updateDownloading=true;PublishUpdate(new UpdateResult { State="downloading", Version=selected.Version });
+      string installer=null, runnerCopy=null;
+      try {
+        int last=-1;
+        installer=await Task.Run(()=>UpdateDownload.Download(selected,percent=>{ if(percent==last)return;last=percent;Dispatcher.BeginInvoke(new Action(()=>{if(!exiting&&updateDownloading&&webReady&&web.CoreWebView2!=null)web.CoreWebView2.PostWebMessageAsJson(messageSerializer.Serialize(new { kind="update",state="downloading",progress=percent }));})); }));
+        if(exiting){try{File.Delete(installer);}catch{}return;}
+        string basePath=AppDomain.CurrentDomain.BaseDirectory, runner=System.IO.Path.Combine(basePath,"UpdateRunner.exe"), player=System.IO.Path.Combine(basePath,"NET-FM.exe");
+        if(!File.Exists(runner)||!File.Exists(player))throw new InvalidOperationException("Не найден компонент обновления.");
+        runnerCopy=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"NET-FM-updater-"+Guid.NewGuid().ToString("N")+".exe");File.Copy(runner,runnerCopy,false);
+        PublishUpdate(new UpdateResult { State="installing",Version=selected.Version });
+        var start=new System.Diagnostics.ProcessStartInfo { FileName=runnerCopy, Arguments="\""+installer+"\" \""+player+"\" "+(wanted?"play":"pause"), UseShellExecute=false, CreateNoWindow=true, WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden };
+        using(var helper=System.Diagnostics.Process.Start(start)) {
+          if(helper==null)throw new InvalidOperationException("Не удалось запустить обновление.");
+          await Task.Run(()=>helper.WaitForExit());
+          if(!exiting)PublishUpdate(new UpdateResult { State="error" });
+        }
+      } catch {
+        try{if(installer!=null&&File.Exists(installer))File.Delete(installer);}catch{}
+        try{if(runnerCopy!=null&&File.Exists(runnerCopy))File.Delete(runnerCopy);}catch{}
+        if(!exiting)PublishUpdate(new UpdateResult { State="error" });
+      } finally { updateDownloading=false; }
     }
     void LogWindowPosition() { try { File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"window-geometry.log"),DateTimeOffset.Now.ToString("o")+" left="+Left.ToString(System.Globalization.CultureInfo.InvariantCulture)+" top="+Top.ToString(System.Globalization.CultureInfo.InvariantCulture)+Environment.NewLine); } catch {} }
     void SetStatus(string value) { status.Text = value; PushState(); }
@@ -432,13 +460,15 @@ namespace NetFm {
         }
         if (url == null) url = fallback; if (url != null) result.Add(new Station { Id=id, Name=name.Trim(), Url=url, Streams=choices });
       }
-      if (result.Count == 0) throw new Exception("Empty catalogue"); return result.OrderBy(s => StationOrder.Rank(s.Id,s.Name)).ToList();
+      if (result.Count == 0 && list.Length != 0) throw new Exception("Invalid catalogue"); return result.OrderBy(s => StationOrder.Rank(s.Id,s.Name)).ToList();
     }
     async Task LoadCatalogue() {
-      refresh.IsEnabled = false; string selected = (stations.SelectedItem as Station == null) ? stationPreference.Read() : ((Station)stations.SelectedItem).Id;
-      try { var list = await Task.Run(() => Parse(GetCatalogue())); bool wasWanted = wanted; wanted = false; stations.ItemsSource = list; Station target = list.Find(s => s.Id == selected) ?? list.Find(s => String.Equals(s.Id,"upwaveradio",StringComparison.OrdinalIgnoreCase)) ?? list[0]; stations.SelectedItem = target; wanted = wasWanted; play.IsEnabled = true; if (!wanted) SetStatus("Выберите станцию и нажмите «Слушать»"); }
-      catch (Exception ex) { SetStatus("Каталог недоступен: " + ex.Message); }
-      finally { refresh.IsEnabled = true; PushState(); }
+      if (exiting || catalogueLoading) return;
+      catalogueRetry.Stop();
+      catalogueLoading = true; refresh.IsEnabled = false; string selected = (stations.SelectedItem as Station == null) ? stationPreference.Read() : ((Station)stations.SelectedItem).Id;
+      try { var list = await Task.Run(() => Parse(GetCatalogue())); if (exiting) return; if (list.Count == 0) { if (wanted) Toggle(); stations.ItemsSource = list; play.IsEnabled = false; SetStatus("Нет доступных станций"); return; } bool wasWanted = wanted; wanted = false; stations.ItemsSource = list; Station target = list.Find(s => s.Id == selected) ?? list.Find(s => String.Equals(s.Id,"upwaveradio",StringComparison.OrdinalIgnoreCase)) ?? list[0]; stations.SelectedItem = target; wanted = wasWanted; play.IsEnabled = true; if (!wanted) SetStatus("Выберите станцию и нажмите «Слушать»"); }
+      catch (Exception ex) { if (!exiting) { SetStatus("Каталог недоступен: " + ex.Message); if (stations.Items.Count == 0) catalogueRetry.Start(); } }
+      finally { catalogueLoading = false; refresh.IsEnabled = true; PushState(); }
     }
     static byte[] FetchLimited(string address, int limit) {
       var req = (HttpWebRequest)WebRequest.Create(address); req.Timeout = 8000; req.ReadWriteTimeout = 8000; req.AllowAutoRedirect = false;
@@ -555,7 +585,8 @@ namespace NetFm {
         else if (action == "volume-step" && m.ContainsKey("value")) { double step = Convert.ToDouble(m["value"],System.Globalization.CultureInfo.InvariantCulture); if (step >= -1 && step <= 1) AdjustVolume(step); }
         else if (action == "mute") { volume.ToggleMute(); TraceAttempt(attemptId,"mute-change"); PushState(); }
         else if (action == "check-update") CheckUpdates(true);
-        else if (action == "open-update" && updateResult.State=="available" && UpdateChecker.IsReleaseUrl(updateResult.Url)) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName=updateResult.Url, UseShellExecute=true }); }
+        else if (action == "open-update") InstallUpdate();
+        else if (action == "open-notice-url" && m.ContainsKey("url")) { Uri uri; string raw=m["url"] as string; if (Uri.TryCreate(raw,UriKind.Absolute,out uri) && uri.Scheme==Uri.UriSchemeHttps && String.IsNullOrEmpty(uri.UserInfo)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName=uri.AbsoluteUri, UseShellExecute=true }); }
         else if (action == "open-site") { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName="https://net-fm.ru", UseShellExecute=true }); }
         else if (action == "open-donation") { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName="https://donate.stream/radiodonate", UseShellExecute=true }); }
         else if (action == "copy-track" && currentTrack != null) { string text = String.Join(" — ",new string[] { currentTrack.Artist ?? "", currentTrack.Title ?? "" }).Trim(' ','—'); if (!String.IsNullOrWhiteSpace(text)) { Clipboard.SetText(text); if (Array.IndexOf(Environment.GetCommandLineArgs(), "--verify-layout") >= 0) File.AppendAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"copy-verification.log"),"readback_matches="+(Clipboard.GetText()==text)+Environment.NewLine); } }

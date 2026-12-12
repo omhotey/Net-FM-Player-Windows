@@ -1,7 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id), root=$('player'), list=$('station-list');
 const send = message => window.chrome.webview.postMessage(message);
-let state = null, stationReady=false, trackReady=false, shownTrack='', coverRevision=0;
+const notices=window.NetFmNotices.create({document,send,storage:window.localStorage});
+let state = null, stationReady=false, trackReady=false, shownTrack='', coverRevision=0, renderedStations='', renderedStreams='';
 // Character reveal adapted from NET FM Player 0.3.2, GPL-2.0-or-later.
 let metadataVersion=0, metadataText='';
 function showMetadata(title,artist){
@@ -44,11 +45,20 @@ window.addEventListener('resize',()=>{fitStationMenu();reportLayout();});
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.nfp__station-menu')){list.hidden=true;$('menu').setAttribute('aria-expanded','false');}if(!e.target.closest('#copy-menu'))$('copy-menu').hidden=true;});
 document.querySelector('.nfp__track').addEventListener('contextmenu',e=>{e.preventDefault();if(!state||!state.trackKey)return;$('copy-menu').hidden=false;$('copy-track').focus();});
 $('copy-track').addEventListener('click',()=>{send({action:'copy-track'});$('copy-menu').hidden=true;});
-function showAbout(){list.hidden=true;$('menu').setAttribute('aria-expanded','false');$('about-overlay').hidden=false;$('about-close').focus();}
-function hideAbout(){$('about-overlay').hidden=true;$('menu').focus();}
+let aboutReturnFocus=null;
+function showAbout(){aboutReturnFocus=list.contains(document.activeElement)?$('menu'):document.activeElement;list.hidden=true;$('menu').setAttribute('aria-expanded','false');$('about-overlay').hidden=false;$('about-close').focus();}
+function hideAbout(){$('about-overlay').hidden=true;const target=aboutReturnFocus;aboutReturnFocus=null;if(target&&target.isConnected&&typeof target.focus==='function')target.focus();else $('menu').focus();}
 $('about-close').addEventListener('click',hideAbout);
 $('about-overlay').addEventListener('click',e=>{if(e.target===$('about-overlay'))hideAbout();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('about-overlay').hidden)hideAbout();});
+document.addEventListener('keydown',e=>{
+  if($('about-overlay').hidden)return;
+  if(e.key==='Escape'){e.preventDefault();hideAbout();return;}
+  if(e.key!=='Tab')return;
+  const focusable=Array.from($('about-overlay').querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(el=>el.getClientRects().length);
+  if(!focusable.length){e.preventDefault();return;}
+  const current=focusable.indexOf(document.activeElement);
+  if(current<0||(e.shiftKey&&current===0)||(!e.shiftKey&&current===focusable.length-1)){e.preventDefault();focusable[e.shiftKey?focusable.length-1:0].focus();}
+});
 $('update-badge').addEventListener('click',showAbout);
 $('check-update').addEventListener('click',()=>send({action:$('check-update').dataset.available==='true'?'open-update':'check-update'}));
 $('about-site').addEventListener('click',e=>{e.preventDefault();send({action:'open-site'});});
@@ -56,11 +66,13 @@ $('about-donate').addEventListener('click',e=>{e.preventDefault();send({action:'
 function renderUpdate(data){
   const status=data.state||'idle', available=status==='available'&&!!data.urlAvailable;
   const button=$('check-update');
-  $('update-badge').hidden=status!=='available'; $('update-inline').hidden=status!=='available';
+  $('update-badge').hidden=true; $('update-inline').hidden=status!=='available';
+  notices.setUpdate(data);
   $('update-status').hidden=true;
-  button.disabled=status==='checking'; button.dataset.available=String(available);
-  button.classList.toggle('is-checking',status==='checking'); button.classList.toggle('is-available',available);
-  const labels={idle:'Проверить обновления',checking:'Проверка обновлений',available:available?'Скачать обновление':'Обновление недоступно',current:'У вас актуальная версия',unavailable:'Обновления недоступны',error:'Ошибка проверки — повторить'};
+  button.disabled=status==='checking'||status==='downloading'||status==='installing'; button.dataset.available=String(available);
+  button.classList.toggle('is-checking',status==='checking'||status==='downloading'||status==='installing'); button.classList.toggle('is-available',available);
+  const percent=Number(data.progress);const downloadLabel=Number.isFinite(percent)?'Загрузка обновления: '+Math.max(0,Math.min(100,Math.round(percent)))+'%':'Загрузка обновления';
+  const labels={idle:'Проверить обновления',checking:'Проверка обновлений',downloading:downloadLabel,installing:'Установка обновления',available:available?'Обновить':'Обновление недоступно',current:'У вас актуальная версия',unavailable:'Обновления недоступны',error:'Не удалось обновить — повторить'};
   $('check-update-label').textContent=labels[status]||labels.error;
 }
 window.chrome.webview.addEventListener('message',e=>{
@@ -69,14 +81,17 @@ window.chrome.webview.addEventListener('message',e=>{
   if(e.data.kind==='update'){renderUpdate(e.data);return;}
   if(e.data.kind==='progress'){if(state&&state.id===e.data.id&&state.trackKey===e.data.trackKey){state.trackElapsed=e.data.trackElapsed;state.upcomingTrackKey=e.data.upcomingTrackKey;renderTonearm();}return;}
   if(e.data.kind==='cover'){if(state&&e.data.id===state.id&&e.data.trackKey===state.trackKey){const revision=++coverRevision, data=e.data.data;trackReady=false;renderCover();setTimeout(()=>{if(revision!==coverRevision)return;if(data){$('track-art').dataset.track=shownTrack;$('track-art').src=data;}else $('track-art').removeAttribute('src');},matchMedia('(prefers-reduced-motion: reduce)').matches?0:320);}return;}
-  state=e.data; renderTonearm(); $('station-name').textContent=(state.listeners==null?'—':state.listeners)+' СЛУШАЮТ · '+(state.station||'Нет станций'); $('placeholder-name').textContent=state.station||'NET FM';
-  showMetadata(state.title||'',state.artist||'');
+  state=e.data; notices.setStation(state.id); renderTonearm(); $('station-name').textContent=(state.listeners==null?'—':state.listeners)+' СЛУШАЮТ · '+(state.station||'Нет станций'); $('placeholder-name').textContent=state.station||'NET FM';
+  const catalogueUnavailable=!state.ready && typeof state.status==='string' && state.status.startsWith('Каталог недоступен:');
+  const catalogueEmpty=!state.ready && state.status==='Нет доступных станций';
+  document.querySelector('.nfp__kicker').textContent=catalogueUnavailable?'Подключение':catalogueEmpty?'Станции':'Сейчас играет';
+  showMetadata(catalogueUnavailable?'Нет соединения':catalogueEmpty?'Станций пока нет':state.title||'',catalogueUnavailable?'Повторяем подключение':catalogueEmpty?'':state.artist||'');
   root.classList.toggle('is-playing',state.audibleState); root.classList.toggle('is-live',state.audibleState); root.classList.toggle('is-connecting',state.playing&&(!state.audibleState||state.switching)); $('play').setAttribute('aria-label',state.playing?'Пауза':'Включить радио'); $('play').disabled=!state.ready;
   const layoutLabel=state.compact?'Горизонтальная компоновка':'Вертикальная компоновка'; $('compact').setAttribute('aria-label',layoutLabel); $('compact').title=layoutLabel; $('volume').value=state.volume; $('mute').setAttribute('aria-pressed',String(state.muted));
   const track=state.id+':'+state.trackKey; if(track!==shownTrack){shownTrack=track;coverRevision++;trackReady=false;renderCover();}
   if ($('station-art').dataset.url !== state.stationArt) { stationReady=false; $('station-art').dataset.url=state.stationArt; $('station-art').removeAttribute('src'); if(state.stationArt) $('station-art').src=state.stationArt; renderCover(); }
-  list.replaceChildren(); for(const s of state.stations){const b=document.createElement('button');b.type='button';b.textContent=s.Name;if(s.Id===state.id)b.setAttribute('aria-current','true');b.addEventListener('click',()=>{send({action:'station',id:s.Id});list.hidden=true;$('menu').setAttribute('aria-expanded','false');});list.append(b);} const about=document.createElement('button');about.type='button';about.className='nfp__about-option';about.textContent='О приложении';about.addEventListener('click',showAbout);list.append(about);fitStationMenu();
-  $('quality').replaceChildren(); for(const stream of state.streams){const b=document.createElement('button');b.type='button';b.textContent=stream.label;b.classList.toggle('is-active',stream.active);b.setAttribute('aria-pressed',String(stream.active));b.addEventListener('click',()=>send({action:'stream',index:stream.index}));$('quality').append(b);}
+  const stationKey=JSON.stringify([state.id,state.stations]);if(stationKey!==renderedStations){renderedStations=stationKey;list.replaceChildren(); for(const s of state.stations){const b=document.createElement('button');b.type='button';b.textContent=s.Name;if(s.Id===state.id)b.setAttribute('aria-current','true');b.addEventListener('click',()=>{send({action:'station',id:s.Id});list.hidden=true;$('menu').setAttribute('aria-expanded','false');});list.append(b);} const messages=document.createElement('button');messages.type='button';messages.id='messages-option';messages.className='nfp__messages-option';messages.textContent='Сообщения';messages.addEventListener('click',()=>{list.hidden=true;$('menu').setAttribute('aria-expanded','false');notices.open();});list.append(messages); const about=document.createElement('button');about.type='button';about.id='about-option';about.className='nfp__about-option';about.textContent='О приложении';about.addEventListener('click',showAbout);list.append(about);notices.syncBadge();fitStationMenu();}
+  const streamKey=JSON.stringify(state.streams);if(streamKey!==renderedStreams){renderedStreams=streamKey;$('quality').replaceChildren(); for(const stream of state.streams){const b=document.createElement('button');b.type='button';b.textContent=stream.label;b.classList.toggle('is-active',stream.active);b.setAttribute('aria-pressed',String(stream.active));b.addEventListener('click',()=>send({action:'stream',index:stream.index}));$('quality').append(b);}}
   reportLayout();
 });
 $('station-art').addEventListener('load',()=>{stationReady=true;renderCover();});

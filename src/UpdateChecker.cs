@@ -6,9 +6,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 namespace NetFm {
-  sealed class UpdateResult { public string State, Version, Url; }
+  sealed class UpdateResult { public string State, Version, Url, Digest; }
   static class UpdateChecker {
-    public const string BuildVersion="1.0.1";
+    public const string BuildVersion="1.0.4";
     const string Endpoint="https://api.github.com/repos/omhotey/Net-FM-Player-Windows/releases/latest";
     public static UpdateResult Check() {
       try {
@@ -33,7 +33,7 @@ namespace NetFm {
         object rawAssets; object[] assets;
         if (!data.TryGetValue("assets",out rawAssets) || (assets=rawAssets as object[])==null) return new UpdateResult { State="error" };
         string expected="https://github.com/omhotey/Net-FM-Player-Windows/releases/download/"+Uri.EscapeDataString(tag)+"/NET-FM-Setup.exe";
-        foreach (object raw in assets) { var asset=raw as Dictionary<string,object>; object name, url, state; if (asset!=null && asset.TryGetValue("name",out name) && (name as string)=="NET-FM-Setup.exe" && asset.TryGetValue("state",out state) && (state as string)=="uploaded" && asset.TryGetValue("browser_download_url",out url) && String.Equals(url as string,expected,StringComparison.Ordinal)) return new UpdateResult { State="available", Version=tag, Url=expected }; }
+        foreach (object raw in assets) { var asset=raw as Dictionary<string,object>; object name, url, state, digest; if (asset!=null && asset.TryGetValue("name",out name) && (name as string)=="NET-FM-Setup.exe" && asset.TryGetValue("state",out state) && (state as string)=="uploaded" && asset.TryGetValue("browser_download_url",out url) && String.Equals(url as string,expected,StringComparison.Ordinal) && asset.TryGetValue("digest",out digest) && digest is string && Regex.IsMatch((string)digest,@"^sha256:[0-9a-fA-F]{64}$",RegexOptions.CultureInvariant)) return new UpdateResult { State="available", Version=tag, Url=expected, Digest=((string)digest).Substring(7).ToLowerInvariant() }; }
         return new UpdateResult { State="error" };
       } catch { return new UpdateResult { State="error" }; }
     }

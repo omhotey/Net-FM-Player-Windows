@@ -1,5 +1,5 @@
-; NET FM 1.0.1
-#define AppVersion "1.0.1"
+; NET FM 1.0.4
+#define AppVersion "1.0.4"
 [Setup]
 AppId={{FD38A08E-1E08-46E8-B176-DF511E568655}
 AppName=NET FM
@@ -27,6 +27,7 @@ FinishedLabelNoIcons=NET FM установлен.
 
 [Files]
 Source: "..\NET-FM-ICY-candidate.exe"; DestDir: "{app}"; DestName: "NET-FM.exe"; Flags: ignoreversion
+Source: "..\UpdateRunner.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Microsoft.Web.WebView2.Wpf.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -80,6 +81,7 @@ begin
       end;
     end;
     if not CheckForMutexes('Local\NetFmWindowsPrototype') then Exit;
+    if WizardSilent then begin Result := False; Exit; end;
     if MsgBox('Не удалось закрыть NET FM. Закройте плеер и нажмите «Повторить».', mbError, MB_RETRYCANCEL) <> IDRETRY then begin
       Result := False; Exit;
     end;
