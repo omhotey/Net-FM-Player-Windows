@@ -107,7 +107,7 @@ namespace NetFm {
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     const string Endpoint = "https://stream.net-fm.ru/api/nowplaying";
     MediaPlayer player = new MediaPlayer();
-    readonly VolumeControl volume = new VolumeControl(.85);
+    readonly VolumeControl volume = VolumePreference.CreateForUser();
     readonly StationPreference stationPreference = StationPreference.ForUser();
     readonly StationPreference miniPlayerPreference = StationPreference.ForMiniPlayer();
     readonly ComboBox stations = new ComboBox();

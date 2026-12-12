@@ -1,0 +1,12 @@
+const fs=require('fs'), assert=require('assert'), path=require('path');
+const source=fs.readFileSync(path.join(__dirname,'web-vinyl/host.js'),'utf8');
+const start=source.indexOf('function renderMute('), end=source.indexOf('function fitStationMenu(',start);
+assert(start>=0&&end>start);
+const classes=new Set(), attrs={};
+const root={classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}};
+const button={setAttribute(name,value){attrs[name]=value;}};
+const render=Function('root','$',source.slice(start,end)+';return renderMute;')(root,()=>button);
+render(true);assert(classes.has('is-muted'));assert.strictEqual(attrs['aria-pressed'],'true');assert.strictEqual(attrs['aria-label'],'Включить звук');
+render(false);assert(!classes.has('is-muted'));assert.strictEqual(attrs['aria-pressed'],'false');assert.strictEqual(attrs['aria-label'],'Выключить звук');
+const css=fs.readFileSync(path.join(__dirname,'web-vinyl/net-fm-player.css'),'utf8');assert.match(css,/\.nfp\.is-muted\s+\.nfp__mute-slash\s*\{[^}]*opacity:\s*1/s);
+console.log('PASS: mute icon state and accessible control label');

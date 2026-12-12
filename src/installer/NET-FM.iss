@@ -1,5 +1,5 @@
-; NET FM 1.0.4
-#define AppVersion "1.0.4"
+; NET FM 1.0.5
+#define AppVersion "1.0.5"
 [Setup]
 AppId={{FD38A08E-1E08-46E8-B176-DF511E568655}
 AppName=NET FM
@@ -47,7 +47,6 @@ Type: files; Name: "{app}\close-debug.log"
 [Icons]
 Name: "{group}\NET FM"; Filename: "{app}\NET-FM.exe"
 [Run]
-Filename: "{app}\NET-FM.exe"; Flags: nowait skipifdoesntexist skipifnotsilent; Check: PlayerWasRunning
 Filename: "{app}\NET-FM.exe"; Description: "Запустить радио"; Flags: nowait postinstall skipifsilent
 
 [Code]
